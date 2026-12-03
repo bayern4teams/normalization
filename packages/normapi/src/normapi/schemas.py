@@ -205,6 +205,14 @@ class CloneJobCreateRequest(BaseModel):
     source_schema: str | None = None
     destination_connection_id: str = Field(min_length=1)
     destination_database: str = Field(min_length=1)
+    # ADR-017 decision #6 amendment 2026-11-26 (owner: "5. b"): the returned
+    # `create_database_sql` stays the default path (off = the app never
+    # writes database-level DDL). On, the job executes CREATE DATABASE on
+    # the destination server at verify time when the database is missing —
+    # for pipelines that cannot pause for a human. The destination
+    # connection's account then needs CREATEDB rights; the job's error
+    # names it if it lacks them.
+    create_destination_database: bool = False
     # Unset clones every table. Each name is checked against the origin; an
     # empty list is refused, never read as "all".
     tables: list[str] | None = Field(default=None, min_length=1)

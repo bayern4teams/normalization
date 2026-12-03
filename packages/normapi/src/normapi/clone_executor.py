@@ -555,6 +555,10 @@ def create_clone_job(
         "source_schema": request.get("source_schema"),
         "destination_connection_id": destination_connection_id,
         "destination_database": destination_database,
+        # Decision #6 amendment (owner 2026-11-26, "5. b"): when true, the
+        # verify step may CREATE the missing database itself; false keeps
+        # the manual path — the app then never writes database-level DDL.
+        "create_destination_database": bool(request.get("create_destination_database", False)),
         "tables": tables,
         "field_configs": field_configs,
         "inferred_field_configs": inferred_configs,
@@ -1212,11 +1216,19 @@ def verify_and_create_schema(persistence: PgPersistence, job_id: str) -> dict[st
     dest = build_destination_writer(dest_conn)
     try:
         if not dest.database_exists(job["destination_database"]):
-            msg = (
-                f"Destination database {job['destination_database']!r} does not exist yet — "
-                "run the CREATE DATABASE command returned by POST /clone-jobs, then retry."
-            )
-            raise CloneJobStateError(msg)
+            if job.get("create_destination_database"):
+                # Decision #6 amendment (owner 2026-11-26): the job was
+                # created with the opt-in; the destination account must
+                # hold CREATEDB — a permission error surfaces as the job's
+                # error, naming the database, never silent.
+                dest.create_database(job["destination_database"])
+            else:
+                msg = (
+                    f"Destination database {job['destination_database']!r} does not exist yet — "
+                    "run the CREATE DATABASE command returned by POST /clone-jobs and retry, "
+                    "or create the job with create_destination_database: true."
+                )
+                raise CloneJobStateError(msg)
 
         source_conn = _require_connection(persistence, job["source_connection_id"])
         source = build_source_connector(

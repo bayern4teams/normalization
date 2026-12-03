@@ -307,6 +307,7 @@ def test_every_request_field_reaches_the_stored_job(
         "field_configs": {"Company": {"revenue": "MONEY"}},
         "confirmed_missing": {"Company": {"revenue": ["tbd"]}},
         "calibrated_abstention": True,
+        "create_destination_database": True,
     }
     resp = client.post("/normalization/clone-jobs", json=sent)
     assert resp.status_code == 201, resp.text
