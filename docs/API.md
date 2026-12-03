@@ -870,6 +870,7 @@ Body for `POST /clone-jobs`. Every table in `source_database` is cloned (decisio
 | `source_schema` | string or null | no |  |
 | `destination_connection_id` | string | yes |  |
 | `destination_database` | string | yes |  |
+| `create_destination_database` | boolean | no |  |
 | `tables` | array of string or null | no |  |
 | `autodetect_field_types` | boolean | no |  |
 | `normalize_unconfigured_text` | boolean | no |  |
