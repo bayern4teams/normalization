@@ -69,3 +69,19 @@ screen now asks for the schemas that hold tables (`GET .../schemas`), shows an "
 drop-down for Postgres, and sends `source_schema`. A job copies one schema; another schema is
 another job. Owner decisions 2026-11-22: "1. a" (one schema per job, drop-down in step 1) and
 "2. a" (version 0.1.1).
+
+## Amendment 2026-11-26: /docs and /redoc are back, served from vendored assets
+
+Owner decision 2026-11-26: "2. turn it on completely." The original objection (CDN assets, and
+"no new dependency") is answered without breaking the offline rule: Swagger UI (`swagger-ui-dist`
+5.36.0, Apache-2.0) and ReDoc (`redoc` 3.3.0, MIT) became `ui/` dev-dependencies; their bundles
+are copied into `ui/dist/vendor/` by the build's postbuild step, and the API serves `/docs` and
+`/redoc` as pages referencing only same-origin assets. No runtime CDN, one port as before. The
+dist offline tests scan every file including the vendored ones for telemetry/CDN hosts; the two
+heuristics that hit license comments and XML namespaces carry an annotated, dated exclusion —
+per the repo's vendoring rule the vendor bytes are never edited. `/openapi.json` unchanged.
+
+Also in this amendment: the served OpenAPI version reads normapi's `pyproject.toml` at startup
+instead of a hand-bumped constant, which had drifted (it said 0.1.1 while the release was
+0.1.4). `scripts/check_release_version.py` keeps the pyproject true, so the version has one
+source.

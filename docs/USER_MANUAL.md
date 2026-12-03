@@ -317,7 +317,9 @@ databases' standard options; they were not run against your servers.
 <!-- verified: 0e7e43d -->
 
 Everything the UI does is an API call, and the API does more. Every route is listed in
-[API.md](API.md) with every field; this section is the working order, with examples. The
+[API.md](API.md) with every field; a running app also serves the same reference interactively
+at `/docs` (Swagger UI) and `/redoc`, with the schema at `/openapi.json` — all from the app
+itself, nothing loads from the internet. This section is the working order, with examples. The
 examples use `curl` and `python3` for readable output.
 
 ```bash
