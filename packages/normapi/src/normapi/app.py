@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -270,6 +271,57 @@ class _NoQueryInAccessLog(logging.Filter):
 _ACCESS_LOG_FILTER = _NoQueryInAccessLog()
 
 
+def _api_version() -> str:
+    """The version of the served API: read from normapi's own pyproject.toml
+    so the release bump (gated by scripts/check_release_version.py) is the
+    single source of truth. The frozen-venv image installs no normapi
+    distribution metadata, so importlib.metadata would miss here; the
+    package tree is shipped (PYTHONPATH) and pyproject.toml rides with it.
+    Unknown only if the file is missing (a sourceless checkout)."""
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    try:
+        return str(tomllib.loads(pyproject.read_text())["project"]["version"])
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        return "0+unknown"
+
+
+# ADR-023 amendment 2026-11-26 (owner: "turn it on completely"): /docs and
+# /redoc are back, served 100% from this origin. The old CDN objection is
+# answered by vendoring the engines through ui's npm build (swagger-ui-dist,
+# Apache-2.0; redoc, MIT), copied to ui/dist/vendor/ by its postbuild step.
+_DOCS_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Normalization Engine API — Swagger UI</title>
+<link rel="stylesheet" href="/vendor/swagger-ui.css">
+</head>
+<body>
+<div id="swagger-ui"></div>
+<script src="/vendor/swagger-ui-bundle.js"></script>
+<script src="/vendor/swagger-ui-standalone-preset.js"></script>
+<script>
+window.ui = SwaggerUIBundle({url: "/openapi.json", dom_id: "#swagger-ui",
+  presets: [SwaggerUIBundle.presets.apis], deepLinking: true});
+</script>
+</body>
+</html>
+"""
+
+_REDOC_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Normalization Engine API — ReDoc</title>
+</head>
+<body>
+<redoc spec-url="/openapi.json"></redoc>
+<script src="/vendor/redoc.standalone.js"></script>
+</body>
+</html>
+"""
+
+
 def create_app(
     *,
     dictionaries_dir: Path | None = None,
@@ -282,12 +334,24 @@ def create_app(
     app = FastAPI(
         title="Normalization Engine API",
         description="Source.txt §98 API surface.",
-        version="0.1.1",
-        # ADR-023: Swagger UI and ReDoc load their code from a CDN. No allowed
-        # dependency supplies them locally, so they are off; /openapi.json stays.
+        version=_api_version(),
+        # ADR-023 (original): FastAPI's built-in docs pages load Swagger/ReDoc
+        # from a CDN, so the built-ins stay off; the routes below serve the
+        # same pages from vendored same-origin assets instead.
         docs_url=None,
         redoc_url=None,
     )
+
+    # ADR-023 amendment 2026-11-26 (owner: "turn it on completely"). Routes,
+    # not a static mount, so they answer even in an API-only checkout (then
+    # the /vendor/* assets 404 until ui is built, like the UI itself).
+    @app.get("/docs", include_in_schema=False)
+    def docs_page() -> PlainTextResponse:
+        return PlainTextResponse(_DOCS_HTML, media_type="text/html")
+
+    @app.get("/redoc", include_in_schema=False)
+    def redoc_page() -> PlainTextResponse:
+        return PlainTextResponse(_REDOC_HTML, media_type="text/html")
 
     # ADR-022. add_middleware puts the last one added outermost, so the caller
     # check runs first, then the Host form, then the allowlist.
