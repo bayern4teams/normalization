@@ -18,7 +18,7 @@ from normapi.app import build_dispatcher
 from normapi.scaffold_profile import SCAFFOLD_PROFILE
 from normcore.context import NormalizationContext
 from normcore.dispatch import NEGATIVE_CONTROL
-from normcore.enums import FieldSemanticType, NormalizationStatus
+from normcore.enums import FieldSemanticType, NormalizationStatus, QualityFlag
 
 from normanalysis import type_detection
 
@@ -146,26 +146,41 @@ class TestTwoNumbersNoYear:
         assert r.display == expected
 
 
-class TestBareHostSchemeNotGuessed:
-    """N3: `example.com` became `https://example.com` at 0.8; the input states
-    no scheme, so http and https are both readings."""
+class TestBareHostSchemeResolvedByPolicy:
+    """N3 (original guard): `example.com` became `https://example.com` at
+    0.8 — a guess, so it was demoted to AMBIGUOUS. ADR-025 (owner decision
+    2026-12-03) resolves it differently: not by guessing, but by an
+    explicit canonical policy that states `http` for every web URL. A
+    stated policy is not a guess — the assumption is disclosed
+    (`scheme_assumed`, PARSER_FALLBACK) and the source keeps the original."""
 
-    @pytest.mark.parametrize("value", ["example.com", "www.example.co.uk/path"])
-    def test_bare_host_is_ambiguous_with_both_schemes(self, value: str) -> None:
+    @pytest.mark.parametrize(
+        ("value", "canonical"),
+        [
+            ("example.com", "http://www.example.com/"),
+            ("www.example.co.uk/path", "http://www.example.co.uk/path"),
+        ],
+    )
+    def test_bare_host_normalizes_to_the_canonical_form(self, value: str, canonical: str) -> None:
         r = _norm(FieldSemanticType.URL, value)
-        assert r.normalization_status is NormalizationStatus.AMBIGUOUS
-        assert r.display == value
-        assert r.comparison is None
-        assert {c["scheme"] for c in r.structured["candidates"]} == {"http", "https"}
+        assert r.normalization_status is NormalizationStatus.NORMALIZED
+        assert r.display == canonical
+        assert r.structured["scheme_assumed"] is True
+
+    def test_assumption_is_disclosed(self) -> None:
+        r = _norm(FieldSemanticType.URL, "example.com")
+        assert QualityFlag.PARSER_FALLBACK in r.flags
+        assert r.structured["declared_scheme"] is None
 
     def test_what_the_host_states_is_still_reported(self) -> None:
         r = _norm(FieldSemanticType.URL, "www.example.co.uk/path")
         assert r.structured["registrable_domain"] == "example.co.uk"
 
-    def test_stated_scheme_unchanged(self) -> None:
+    def test_stated_scheme_is_canonicalized(self) -> None:
         r = _norm(FieldSemanticType.URL, "http://Example.com/")
         assert r.normalization_status is NormalizationStatus.NORMALIZED
-        assert r.display == "http://example.com/"
+        assert r.display == "http://www.example.com/"
+        assert r.structured["declared_scheme"] == "http"
 
 
 class TestMissingTokenThatIsAlsoAValue:

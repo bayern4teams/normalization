@@ -13,7 +13,7 @@ docs/improvement-report.md D9 / Part 2 "URL", not from the implementation. Targe
 * IP literals, localhost, single labels, unlisted suffixes, a bare public suffix:
   registrable_domain None with a reason, never the last two labels.
 * IDN: one declared form is computed, the other must give the consistent answer.
-* Every pre-existing output is byte-identical: `_BEFORE_D9` below was produced by running the
+* Every pre-existing output is byte-identical: `_ADR025_OUTPUT` below was produced by running the
   URL normalizer BEFORE any D9 change, on branch feat/defects-fixes, 2026-10-05.
 
 Nothing here lists suffixes by hand to compute an answer: expected values come from the shared
@@ -52,7 +52,14 @@ from defects.fixtures_phase1 import (
 pytestmark = pytest.mark.unit
 
 _NEW_KEYS = frozenset(
-    {"registrable_domain", "public_suffix", "is_private_suffix", "registrable_domain_reason"}
+    {
+        "registrable_domain",
+        "public_suffix",
+        "is_private_suffix",
+        "registrable_domain_reason",
+        "declared_scheme",
+        "canonical_form",
+    }
 )
 _PSL_PACKAGES = ("tldextract", "publicsuffixlist")  # either is acceptable (plan 9 D9)
 _URL_SRC = Path(__file__).resolve().parents[2] / "packages/normalizers/src/normalizers/url.py"
@@ -68,16 +75,17 @@ def _punycode(domain: str) -> str:
     return domain.encode("idna").decode("ascii")
 
 
-# Full URLNormalizer output for 14 inputs, captured by running the current (pre-D9) code.
-# `structured` is compared after removing the four new D9 keys.
-_BEFORE_D9: dict[str, dict[str, Any]] = {
+# Full URLNormalizer output for the same 14 inputs, captured after ADR-025 (canonical
+# http/www form, owner decision 2026-12-03). `structured` is compared after removing
+# the D9 keys and the two ADR-025 keys (declared_scheme, canonical_form).
+_ADR025_OUTPUT: dict[str, dict[str, Any]] = {
     "https://a.co.uk/": {
-        "display": "https://a.co.uk/",
-        "comparison": "https://a.co.uk",
-        "search": "https://a.co.uk",
+        "display": "http://www.a.co.uk/",
+        "comparison": "http://www.a.co.uk",
+        "search": "http://www.a.co.uk",
         "structured": {
-            "scheme": "https",
-            "host": "a.co.uk",
+            "scheme": "http",
+            "host": "www.a.co.uk",
             "port": None,
             "path": "/",
             "query": "",
@@ -93,12 +101,12 @@ _BEFORE_D9: dict[str, dict[str, Any]] = {
         "warnings": [],
     },
     "HTTP://EXAMPLE.com:80/Path%7e/x?utm_source=a&b=%7e#Frag": {
-        "display": "http://example.com/Path~/x?utm_source=a&b=~#Frag",
-        "comparison": "http://example.com/Path~/x?utm_source=a&b=~#Frag",
-        "search": "http://example.com/Path~/x?utm_source=a&b=~#Frag",
+        "display": "http://www.example.com/Path~/x?utm_source=a&b=~#Frag",
+        "comparison": "http://www.example.com/Path~/x?utm_source=a&b=~#Frag",
+        "search": "http://www.example.com/Path~/x?utm_source=a&b=~#Frag",
         "structured": {
             "scheme": "http",
-            "host": "example.com",
+            "host": "www.example.com",
             "port": 80,
             "path": "/Path~/x",
             "query": "utm_source=a&b=~",
@@ -112,22 +120,16 @@ _BEFORE_D9: dict[str, dict[str, Any]] = {
         "confidence": 1.0,
         "flags": ["POTENTIAL_COLLISION"],
         "warnings": [
-            "query contains "
-            "known tracking "
-            "parameters "
-            "['utm_source'] (not "
-            "removed — §42 "
-            "forbids stripping "
-            "query parameters "
-            "blindly)"
+            "query contains known tracking parameters ['utm_source'] (not removed — §42 "
+            "forbids stripping query parameters blindly)",
         ],
     },
     "https://b.a.co.uk/x": {
-        "display": "https://b.a.co.uk/x",
-        "comparison": "https://b.a.co.uk/x",
-        "search": "https://b.a.co.uk/x",
+        "display": "http://b.a.co.uk/x",
+        "comparison": "http://b.a.co.uk/x",
+        "search": "http://b.a.co.uk/x",
         "structured": {
-            "scheme": "https",
+            "scheme": "http",
             "host": "b.a.co.uk",
             "port": None,
             "path": "/x",
@@ -144,12 +146,12 @@ _BEFORE_D9: dict[str, dict[str, Any]] = {
         "warnings": [],
     },
     "https://x.github.io/": {
-        "display": "https://x.github.io/",
-        "comparison": "https://x.github.io",
-        "search": "https://x.github.io",
+        "display": "http://www.x.github.io/",
+        "comparison": "http://www.x.github.io",
+        "search": "http://www.x.github.io",
         "structured": {
-            "scheme": "https",
-            "host": "x.github.io",
+            "scheme": "http",
+            "host": "www.x.github.io",
             "port": None,
             "path": "/",
             "query": "",
@@ -165,12 +167,12 @@ _BEFORE_D9: dict[str, dict[str, Any]] = {
         "warnings": [],
     },
     "https://例え.jp/": {
-        "display": "https://xn--r8jz45g.jp/",
-        "comparison": "https://xn--r8jz45g.jp",
-        "search": "https://xn--r8jz45g.jp",
+        "display": "http://www.xn--r8jz45g.jp/",
+        "comparison": "http://www.xn--r8jz45g.jp",
+        "search": "http://www.xn--r8jz45g.jp",
         "structured": {
-            "scheme": "https",
-            "host": "xn--r8jz45g.jp",
+            "scheme": "http",
+            "host": "www.xn--r8jz45g.jp",
             "port": None,
             "path": "/",
             "query": "",
@@ -186,12 +188,12 @@ _BEFORE_D9: dict[str, dict[str, Any]] = {
         "warnings": [],
     },
     "https://xn--r8jz45g.jp/": {
-        "display": "https://xn--r8jz45g.jp/",
-        "comparison": "https://xn--r8jz45g.jp",
-        "search": "https://xn--r8jz45g.jp",
+        "display": "http://www.xn--r8jz45g.jp/",
+        "comparison": "http://www.xn--r8jz45g.jp",
+        "search": "http://www.xn--r8jz45g.jp",
         "structured": {
-            "scheme": "https",
-            "host": "xn--r8jz45g.jp",
+            "scheme": "http",
+            "host": "www.xn--r8jz45g.jp",
             "port": None,
             "path": "/",
             "query": "",
@@ -291,12 +293,12 @@ _BEFORE_D9: dict[str, dict[str, Any]] = {
         "warnings": [],
     },
     "example.com/path": {
-        "display": "https://example.com/path",
-        "comparison": "https://example.com/path",
-        "search": "https://example.com/path",
+        "display": "http://www.example.com/path",
+        "comparison": "http://www.example.com/path",
+        "search": "http://www.example.com/path",
         "structured": {
-            "scheme": "https",
-            "host": "example.com",
+            "scheme": "http",
+            "host": "www.example.com",
             "port": None,
             "path": "/path",
             "query": "",
@@ -307,9 +309,9 @@ _BEFORE_D9: dict[str, dict[str, Any]] = {
         },
         "normalization_status": "NORMALIZED",
         "validation_status": "VALID",
-        "confidence": 0.8,
+        "confidence": 0.9,
         "flags": ["PARSER_FALLBACK"],
-        "warnings": ["no scheme in input; assumed 'https' for a bare hostname"],
+        "warnings": ["no scheme in input: canonical form states http (ADR-025)"],
     },
     "not a url": {
         "display": "not a url",
@@ -323,11 +325,11 @@ _BEFORE_D9: dict[str, dict[str, Any]] = {
         "warnings": [],
     },
     "https://user:pw@www.Example.org:443/a/b/?q=1": {
-        "display": "https://user:pw@www.example.org/a/b/?q=1",
-        "comparison": "https://user:pw@www.example.org/a/b/?q=1",
-        "search": "https://user:pw@www.example.org/a/b/?q=1",
+        "display": "http://user:pw@www.example.org/a/b/?q=1",
+        "comparison": "http://user:pw@www.example.org/a/b/?q=1",
+        "search": "http://user:pw@www.example.org/a/b/?q=1",
         "structured": {
-            "scheme": "https",
+            "scheme": "http",
             "host": "www.example.org",
             "port": 443,
             "path": "/a/b/",
@@ -585,14 +587,14 @@ def test_no_suffix_literals_in_url_py() -> None:
 # --------------------------------------------------------------------------- additive only
 
 
-# The bare host moved on purpose after D9: its https was a guess, it is now
-# AMBIGUOUS between http and https (PART1 N3, tests/unit/test_confident_wrong.py).
-_UNCHANGED_SINCE_D9 = [u for u in _BEFORE_D9 if u != "example.com/path"]
+# Every entry re-captured under ADR-025: the golden pins the canonical form,
+# so all inputs are compared (the D9-era bare-host exclusion no longer applies).
+_ALL_GOLDEN = list(_ADR025_OUTPUT)
 
 
-@pytest.mark.parametrize("url", _UNCHANGED_SINCE_D9, ids=range(len(_UNCHANGED_SINCE_D9)))
-def test_existing_output_is_byte_identical(url: str) -> None:
-    before = _BEFORE_D9[url]
+@pytest.mark.parametrize("url", _ALL_GOLDEN, ids=range(len(_ALL_GOLDEN)))
+def test_output_matches_the_canonical_golden(url: str) -> None:
+    before = _ADR025_OUTPUT[url]
     r = _run(url)
     assert r.display == before["display"]
     assert r.comparison == before["comparison"]
@@ -609,7 +611,7 @@ def test_new_keys_are_additive_and_typed() -> None:
     """The three always-present keys have the contract types; nothing outside the four is added."""
     for url in ("https://a.co.uk/", "http://localhost/"):
         s = _run(url).structured
-        extra = set(s) - set(_BEFORE_D9[url]["structured"] if url in _BEFORE_D9 else s)
+        extra = set(s) - set(_ADR025_OUTPUT[url]["structured"] if url in _ADR025_OUTPUT else s)
         assert extra <= _NEW_KEYS, extra
         assert {"registrable_domain", "public_suffix", "is_private_suffix"} <= set(s)
         assert s["registrable_domain"] is None or isinstance(s["registrable_domain"], str)

@@ -3,7 +3,25 @@ URLNormalizer among the required adapters but no M2-M5 milestone
 registered `FieldSemanticType.URL`, so it silently fell through to
 `PassthroughNormalizer`).
 
-Implements exactly the operations §42 lists, and nothing beyond them:
+Canonical form (ADR-025, owner decision 2026-12-03): a website column is
+stored as data, not as clickable links — one shape per field:
+
+- scheme: `http` for every http/https URL. A stated `https` redirects to the
+  same site; the scheme choice is dropped deliberately — this is a copy
+  pipeline, the source keeps every original value, and `structured.
+  declared_scheme` keeps what the value stated.
+- `www.` is ADDED exactly when the host IS the bare registrable domain
+  (`acme.ir` -> `www.acme.ir`). Real subdomains keep their host
+  (`de.wikipedia.org` stays `de.wikipedia.org`); IP literals, localhost,
+  single-label hosts and hosts whose suffix is not in the Public Suffix List
+  never get a `www.`.
+- default ports (`:80`/`:443`/`:21` for their scheme) removed, any other
+  port kept (`example.com:8080/app` keeps `:8080`).
+- an empty path becomes `/`; path case, query and fragment are never touched.
+- a bare host (`acme.ir`, 97% of a measured 1.27M-row website column) is no
+  longer AMBIGUOUS — the canonical rule states it, so it normalizes.
+
+Everything else implements exactly the operations §42 lists:
 
 - scheme normalization (lowercased)
 - host lowercasing
@@ -81,12 +99,13 @@ if TYPE_CHECKING:
 
     from normcore.interfaces import ComponentVersion, Explanation, StepSpec, ValidationResult
 
-_VERSION = "0.1.0"
+_VERSION = "0.2.0"
 
-# A bare host states no scheme. It is parsed under each of these so the host
-# and registrable domain (which it does state) are reported, and the URL
-# itself is AMBIGUOUS between them: picking https was a guess (PART1 N3).
-_BARE_HOST_SCHEMES = ("http", "https")
+# A bare host states no scheme; the canonical form (ADR-025) states http for
+# it, and rewrites a stated https to http as well. Only these schemes take
+# the canonical rule — `ftp://` and anything else pass through untouched.
+_CANONICAL_SCHEME = "http"
+_CANONICALIZABLE_SCHEMES = frozenset({"http", "https"})
 
 
 def _looks_like_bare_host(value: str) -> bool:
@@ -249,7 +268,7 @@ class URLNormalizer:
         # exactly as it was before, so nothing regresses.
         scheme_assumed = False
         if not parts.scheme and not parts.netloc and _looks_like_bare_host(cleaned):
-            candidate = f"{_BARE_HOST_SCHEMES[-1]}://{cleaned}"
+            candidate = f"{_CANONICAL_SCHEME}://{cleaned}"
             try:
                 repaired_parts = urlsplit(candidate)
             except ValueError:
@@ -260,34 +279,57 @@ class URLNormalizer:
         if reason := _unusable_reason(parts):
             return _invalid(value, ctx, reason=reason)
 
-        scheme = parts.scheme.lower()
+        # The bare-host repair above injects `http://` into `parts`; a value
+        # that arrived without a scheme still DECLARES none (ADR-025 keeps
+        # the declared reading reportable, and the repair is not a declaration).
+        declared_scheme = None if scheme_assumed else (parts.scheme.lower() or None)
         flags: list[QualityFlag] = []
         warnings: list[str] = []
         if scheme_assumed:
             # Flagged as before, so type detection still does not count a
             # bare host as clean evidence that a column holds URLs.
             flags.append(QualityFlag.PARSER_FALLBACK)
-            warnings.append("no scheme in input: http and https are both readings")
+            warnings.append("no scheme in input: canonical form states http (ADR-025)")
 
-        host, idn_ok = _normalize_host(parts.hostname or "")
+        plain_host, idn_ok = _normalize_host(parts.hostname or "")
         if not idn_ok:
             flags.append(QualityFlag.PARSER_FALLBACK)
             warnings.append(f"host label in {parts.hostname!r} is not valid IDNA; left as-is")
+
+        registrable = _registrable(plain_host, idn_ok=idn_ok)
+        canonical = scheme_assumed or declared_scheme in _CANONICALIZABLE_SCHEMES
+        # ADR-025: `www.` is added exactly when the host IS the bare
+        # registrable domain. `www.example.com`'s registrable domain is
+        # `example.com` != host, so a stated www is never doubled; real
+        # subdomains, IP literals, single labels and unknown-suffix hosts
+        # are never touched either.
+        host = plain_host
+        if canonical and plain_host and registrable["registrable_domain"] == plain_host:
+            host = f"www.{plain_host}"
+        # A non-canonical URL that reaches here always declares a scheme
+        # (`_unusable_reason` rejected scheme-less values above), so the
+        # `is None` arm is unreachable; stated for the type-checker's sake.
+        scheme = _CANONICAL_SCHEME if canonical or declared_scheme is None else declared_scheme
+        # Default-port removal runs on the DECLARED scheme: `https://x:443`
+        # states 443 as https's default, so it drops before the rewrite and
+        # cannot resurface as an explicit non-default http port.
+        port = _normalize_port(declared_scheme or _CANONICAL_SCHEME, parts.port)
 
         userinfo = ""
         if parts.username:
             password_part = f":{parts.password}" if parts.password else ""
             userinfo = f"{parts.username}{password_part}@"
-        port = _normalize_port(scheme, parts.port)
         netloc = f"{userinfo}{host}{port}"
 
         path = _normalize_percent_encoding(parts.path)
         query = _normalize_percent_encoding(parts.query)
         fragment = _normalize_percent_encoding(parts.fragment)
+        # The canonical form always carries a path: an empty one becomes "/".
+        display_path = (path or "/") if canonical else path
 
-        display = urlunsplit(SplitResult(scheme, netloc, path, query, fragment))
+        display = urlunsplit(SplitResult(scheme, netloc, display_path, query, fragment))
 
-        comparison_path = "" if path == "/" else path
+        comparison_path = "" if display_path == "/" else display_path
         comparison = urlunsplit(SplitResult(scheme, netloc, comparison_path, query, fragment))
 
         tracking_params = sorted(_detect_tracking_params(query))
@@ -300,52 +342,18 @@ class URLNormalizer:
 
         structured = {
             "scheme": scheme,
+            "declared_scheme": declared_scheme,
             "host": host,
             "port": parts.port,
             "path": path,
             "query": query,
             "fragment": fragment,
-            "is_idn": host != (parts.hostname or "").lower(),
+            "is_idn": plain_host != (parts.hostname or "").lower(),
             "tracking_params_detected": tracking_params,
             "scheme_assumed": scheme_assumed,
-            **_registrable(host, idn_ok=idn_ok),
+            "canonical_form": canonical,
+            **registrable,
         }
-
-        if scheme_assumed:
-            return NormalizedValue(
-                original=value,
-                display=value.strip(),
-                structured={
-                    **structured,
-                    "scheme": None,
-                    "candidates": [
-                        {
-                            "scheme": candidate,
-                            "url": urlunsplit(
-                                SplitResult(
-                                    candidate,
-                                    f"{userinfo}{host}{_normalize_port(candidate, parts.port)}",
-                                    path,
-                                    query,
-                                    fragment,
-                                )
-                            ),
-                        }
-                        for candidate in _BARE_HOST_SCHEMES
-                    ],
-                },
-                validation_status="AMBIGUOUS",
-                normalization_status=NormalizationStatus.AMBIGUOUS,
-                confidence=0.5,
-                flags=flags,
-                warnings=warnings,
-                trace=[_normalize_trace_step(value, changed=False)],
-                lossiness=Reversibility.LOSSLESS,
-                profile_version="",
-                env_id="",
-                semantic_type=ctx.semantic_type,
-                context_hash=ctx.context_hash,
-            )
 
         return NormalizedValue(
             original=value,
@@ -355,7 +363,7 @@ class URLNormalizer:
             structured=structured,
             validation_status="VALID",
             normalization_status=NormalizationStatus.NORMALIZED,
-            confidence=1.0 if idn_ok else 0.7,
+            confidence=0.9 if scheme_assumed else (1.0 if idn_ok else 0.7),
             flags=flags,
             warnings=warnings,
             trace=[_normalize_trace_step(value, changed=(display != cleaned))],
@@ -384,11 +392,9 @@ class URLNormalizer:
             return ValidationOutcome(
                 is_valid=False, status="MISSING", reason=result.original_kind.value
             )
-        # A bare host is a URL whose scheme is unstated, not a non-URL.
-        is_valid = result.normalization_status in (
-            NormalizationStatus.NORMALIZED,
-            NormalizationStatus.AMBIGUOUS,
-        )
+        # A bare host is a URL whose scheme the canonical rule states (ADR-025),
+        # not a non-URL.
+        is_valid = result.normalization_status is NormalizationStatus.NORMALIZED
         return ValidationOutcome(
             is_valid=is_valid,
             status=result.validation_status or "UNKNOWN",

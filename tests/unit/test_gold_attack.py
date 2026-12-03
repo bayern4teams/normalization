@@ -161,14 +161,15 @@ class TestLabelsAreTrue:
             assert c.expected_value == f"{local}@{domain.lower()}"
             assert domain.lower().endswith(".example")  # RFC 2606: cannot be a real mailbox
 
-    def test_url_truth_is_rfc3986_scheme_host_lowercase_path_kept(self) -> None:
+    def test_url_truth_is_canonical_rfc3986_form(self) -> None:
+        # ADR-025 (owner decision 2026-12-03): one stored shape — scheme
+        # collapses to http, host lowercased, path case kept. Bare hosts
+        # (no `://`) take the same canonical form; they are no longer
+        # AMBIGUOUS with two candidate readings.
         for c in _corpus("URL"):
-            if c.expected_status == "AMBIGUOUS":
-                assert "://" not in c.input
-                assert set(c.candidates) == {f"http://{c.input}", f"https://{c.input}"}
-                continue
-            u = urlsplit(c.input)
-            assert c.expected_value == f"{u.scheme.lower()}://{u.netloc.lower()}{u.path}", c
+            u = urlsplit(c.input if "://" in c.input else f"http://{c.input}")
+            assert c.expected_status != "AMBIGUOUS", c
+            assert c.expected_value == f"http://{u.netloc.lower()}{u.path}", c
 
     def test_no_country_case_collides_with_a_missing_value_token(self) -> None:
         tokens = {"na", "n/a", "nan", "none", "null", "nil"}
