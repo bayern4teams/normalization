@@ -190,12 +190,22 @@ creates anything silently, and jobs without the tick behave exactly as before.
 
 Before verifying, open the job's **Plan** page to review what the detector suggests. Each table
 shows one row per suggested column: the suggested type, the share of sampled values that actually
-validate, the confidence, and the rule that fired. Confident suggestions (confidence ≥ 0.85, not
-contradicted by their sample) **arrive ticked — they are the default**; your job is to untick the
-ones that are wrong and tick any weak one you trust, then **Save to plan**. What you save becomes
-part of the destination columns — and can
+validate, the confidence, and the rule that fired. Confident suggestions (confidence ≥ 0.85
+**and** at least half of their sampled values validating) **arrive ticked — they are the
+default**; your job is to untick the ones that are wrong and tick any weak one you trust, then
+**Save to plan**. Where the evidence supported more than one type, the row carries a small
+drop-down with the next-ranked candidates: pick one instead of the top guess without retyping
+anything, and the one you pick is what gets saved. What you save becomes part of the destination
+columns — and can
 add companion columns (for example a normalized country code beside a country column). The plan
 locks when you verify: after **Verify database** the page is read-only and shows what was applied.
+
+A second job on a database you already typed once **inherits those types automatically** — keyed
+on the origin server and database, not the saved connection, so deleting and re-adding the
+connection loses nothing. Inherited columns arrive pre-typed (labelled *inherited* on the plan
+page); override any of them exactly as before, including back to **Copy unchanged**. Only what a
+human explicitly chose is inherited — a previous job's machine guesses are never treated as your
+decisions.
 
 1. On the job page, press **Verify database**. The app checks that the destination exists, then
    creates every table in it, empty. The state becomes **schema ready**. If the database is
