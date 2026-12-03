@@ -444,22 +444,15 @@ def _url(rng: random.Random, i: int) -> GoldCase:
     scheme = rng.choice(_SCHEMES)
     src = f"url/{kind}"
     if kind == "bare-host":
-        # ponytail: a bare host states no scheme, so the truth is both readings. url.py assumes
-        # https and flags it (a documented policy); under "never invent" that is a miss, and this
-        # kind is where it shows. Drop the kind to score only the policy-neutral cases.
-        return _case(
-            "URL",
-            host + path,
-            "AMBIGUOUS",
-            None,
-            src,
-            candidates=tuple(f"{s}://{host}{path}" for s in _SCHEMES),
-        )
+        # ADR-025: the canonical rule states `http` for a bare host — the
+        # truth is one value now, not two readings (was AMBIGUOUS, PART1 N3).
+        return _case("URL", host + path, "NORMALIZED", f"{_SCHEMES[0]}://{host}{path}", src)
     if kind == "upper-scheme-host":
         text = f"{scheme.upper()}://{host.upper()}{path}"
     else:
         text = f"{scheme}://{_mixed_case(rng, host)}{path}"
-    return _case("URL", text, "NORMALIZED", f"{scheme}://{host}{path}", src)
+    # ADR-025 collapses every declared web scheme to the canonical http form.
+    return _case("URL", text, "NORMALIZED", f"{_SCHEMES[0]}://{host}{path}", src)
 
 
 # ponytail: seven CLDR locales' names per country; more locales mean more coverage, no new code.

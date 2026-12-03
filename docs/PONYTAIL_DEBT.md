@@ -52,8 +52,7 @@ The same words inside string literals in `tests/` are test input for the marker 
 
 ## packages/normanalysis/src/normanalysis/gold.py
 
-- `packages/normanalysis/src/normanalysis/gold.py:447` — ponytail: a bare host states no scheme, so the truth is both readings. url.py assumes https and flags it (a documented policy); under "never invent" that is a miss, and this kind is where it shows. Drop the kind to score only the policy-neutral cases. `[no-trigger]`
-- `packages/normanalysis/src/normanalysis/gold.py:465` — ponytail: seven CLDR locales' names per country; more locales mean more coverage, no new code. `[no-trigger]`
+- `packages/normanalysis/src/normanalysis/gold.py:458` — ponytail: seven CLDR locales' names per country; more locales mean more coverage, no new code. `[no-trigger]`
 
 ## packages/normapi/src/normapi/clone_executor.py
 

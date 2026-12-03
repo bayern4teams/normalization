@@ -45,7 +45,9 @@ class TestSchemeAndHost:
 
     def test_host_lowercased(self, normalizer: URLNormalizer) -> None:
         result = normalizer.normalize("http://EXAMPLE.com/", _ctx())
-        assert result.structured["host"] == "example.com"
+        # ADR-025: the canonical form adds `www.` to a bare registrable host.
+        assert result.structured["host"] == "www.example.com"
+        assert result.structured["canonical_form"] is True
 
     def test_missing_scheme_or_host_is_invalid(self, normalizer: URLNormalizer) -> None:
         result = normalizer.normalize("not a url", _ctx())
@@ -92,7 +94,8 @@ class TestPercentEncodingNormalization:
 class TestIdnNormalization:
     def test_unicode_host_converted_to_punycode(self, normalizer: URLNormalizer) -> None:
         result = normalizer.normalize("https://münchen.de/", _ctx())
-        assert result.structured["host"].startswith("xn--")
+        # ADR-025: punycode first, then the canonical rule adds www.
+        assert result.structured["host"] == "www.xn--mnchen-3ya.de"
         assert result.structured["is_idn"] is True
 
     def test_ascii_host_not_marked_idn(self, normalizer: URLNormalizer) -> None:
@@ -147,35 +150,40 @@ class TestOriginalNeverMutated:
 class TestBareHostnameRepair:
     """A real 1.27M-row website column rejected 97% of its values as "not
     an absolute URL" because they were written `www.example.com`. The
-    repair must fix those without turning arbitrary text into a URL."""
+    repair must fix those without turning arbitrary text into a URL.
+    ADR-025: the repaired value is no longer AMBIGUOUS — the canonical
+    rule states `http`, so the value normalizes like any other."""
 
-    def test_bare_hostname_is_a_url_with_both_schemes(self, normalizer: URLNormalizer) -> None:
-        # It used to become https://... at 0.8: a guess (PART1 N3).
+    def test_bare_hostname_normalizes_to_the_canonical_form(
+        self, normalizer: URLNormalizer
+    ) -> None:
+        # Used to be AMBIGUOUS at 0.5 with two candidates (PART1 N3); the
+        # owner's canonical rule (ADR-025) resolved the scheme to http.
         result = normalizer.normalize("www.boutrosfonts.com", _ctx())
-        assert result.normalization_status is NormalizationStatus.AMBIGUOUS
-        assert result.display == "www.boutrosfonts.com"
-        assert [c["url"] for c in result.structured["candidates"]] == [
-            "http://www.boutrosfonts.com",
-            "https://www.boutrosfonts.com",
-        ]
+        assert result.normalization_status is NormalizationStatus.NORMALIZED
+        assert result.display == "http://www.boutrosfonts.com/"
+        assert result.confidence == 0.9
         assert normalizer.validate("www.boutrosfonts.com", _ctx()).is_valid
 
     def test_bare_hostname_with_path_and_query(self, normalizer: URLNormalizer) -> None:
         result = normalizer.normalize("example.com/path?a=1", _ctx())
-        assert result.structured["candidates"][1]["url"] == "https://example.com/path?a=1"
+        assert result.display == "http://www.example.com/path?a=1"
 
     def test_assumption_is_disclosed_not_silent(self, normalizer: URLNormalizer) -> None:
         result = normalizer.normalize("www.example.com", _ctx())
         assert result.structured["scheme_assumed"] is True
-        assert result.structured["scheme"] is None
+        assert result.structured["declared_scheme"] is None
         assert QualityFlag.PARSER_FALLBACK in result.flags
         assert result.warnings
-        assert result.comparison is None
+        assert result.comparison is not None
 
-    def test_explicit_scheme_is_untouched_and_unflagged(self, normalizer: URLNormalizer) -> None:
+    def test_explicit_scheme_is_canonicalized_without_the_flag(
+        self, normalizer: URLNormalizer
+    ) -> None:
         result = normalizer.normalize("http://example.com", _ctx())
-        assert result.display == "http://example.com"
+        assert result.display == "http://www.example.com/"
         assert result.structured["scheme_assumed"] is False
+        assert result.structured["declared_scheme"] == "http"
         assert QualityFlag.PARSER_FALLBACK not in result.flags
         assert result.confidence == 1.0
 
@@ -198,6 +206,77 @@ class TestBareHostnameRepair:
     def test_original_is_preserved_through_a_repair(self, normalizer: URLNormalizer) -> None:
         result = normalizer.normalize("www.example.com", _ctx())
         assert result.original == "www.example.com"
+
+
+@pytest.mark.unit
+class TestCanonicalForm:
+    """ADR-025 (owner decision 2026-12-03): one stored shape per website
+    field. The table below is the agreed rule, agreed case by case — each
+    row is a case whose naive-regex handling would break something."""
+
+    @pytest.mark.parametrize(
+        ("value", "display"),
+        [
+            # scheme collapses to http; bare registrable host gains www.
+            ("https://acme.ir", "http://www.acme.ir/"),
+            ("http://www.acme.ir", "http://www.acme.ir/"),
+            ("acme.ir", "http://www.acme.ir/"),
+            ("HTTP://WWW.ACME.IR/", "http://www.acme.ir/"),
+            # never a double www
+            ("https://www.www.acme.ir/", "http://www.www.acme.ir/"),
+            # real subdomains keep their host — never www-prefixed
+            ("https://de.wikipedia.org/wiki/AI", "http://de.wikipedia.org/wiki/AI"),
+            ("https://mail.acme.ir/mail", "http://mail.acme.ir/mail"),
+            # multi-part public suffixes resolved by the PSL, not by counting labels
+            ("https://example.co.uk", "http://www.example.co.uk/"),
+            ("https://example.ac.id", "http://www.example.ac.id/"),
+            # IP and LAN hosts never get www; non-default ports survive
+            ("http://10.10.9.127:5050/app", "http://10.10.9.127:5050/app"),
+            ("http://localhost:3000/x", "http://localhost:3000/x"),
+            ("https://example.com:8443/app", "http://www.example.com:8443/app"),
+            # default ports of the DECLARED scheme drop, they do not resurface
+            ("https://example.com:443/x", "http://www.example.com/x"),
+            ("HTTP://example.com:80", "http://www.example.com/"),
+            # path case and query preserved; empty path becomes "/"
+            ("https://example.com/Page?utm_source=x", "http://www.example.com/Page?utm_source=x"),
+            ("https://example.com/path/", "http://www.example.com/path/"),
+            # IDN punycodes first, then the canonical rule applies
+            ("https://例え.jp/パス", "http://www.xn--r8jz45g.jp/パス"),
+            ("https://xn--mgbaam7n89.com", "http://www.xn--mgbaam7n89.com/"),
+            # non-web schemes are not web pages: left exactly alone
+            ("ftp://files.acme.ir/pub", "ftp://files.acme.ir/pub"),
+        ],
+    )
+    def test_canonical_table(self, normalizer: URLNormalizer, value: str, display: str) -> None:
+        result = normalizer.normalize(value, _ctx())
+        assert result.normalization_status is NormalizationStatus.NORMALIZED
+        assert result.display == display
+
+    def test_the_three_spellings_collapse_to_one_key(self, normalizer: URLNormalizer) -> None:
+        """The owner's motivating case: three spellings of one company site
+        now store and compare as one value."""
+        forms = [
+            normalizer.normalize(v, _ctx())
+            for v in ("https://acme.ir", "http://www.acme.ir", "acme.ir")
+        ]
+        assert len({f.display for f in forms}) == 1
+        assert len({f.comparison for f in forms}) == 1
+        assert forms[0].display == "http://www.acme.ir/"
+
+    def test_declared_scheme_survives_in_structured(self, normalizer: URLNormalizer) -> None:
+        """The rewrite drops the scheme from the stored value; `structured`
+        keeps what the source declared, so nothing is unreportable."""
+        s = normalizer.normalize("https://acme.ir", _ctx()).structured
+        assert s["scheme"] == "http"
+        assert s["declared_scheme"] == "https"
+
+    def test_comparison_and_display_agree_on_the_canonical_root(
+        self, normalizer: URLNormalizer
+    ) -> None:
+        a = normalizer.normalize("https://acme.ir/", _ctx())
+        b = normalizer.normalize("acme.ir", _ctx())
+        assert a.display == b.display == "http://www.acme.ir/"
+        assert a.comparison == b.comparison
 
 
 @pytest.mark.unit

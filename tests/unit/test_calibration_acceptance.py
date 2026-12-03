@@ -542,7 +542,7 @@ _NORMALIZER_CONFIDENCE_SITES = {
     "postcode.py": 4,
     "script.py": 2,
     "unit.py": 3,
-    "url.py": 4,  # fix/confident-wrong: the bare-host refusal (0.5), not a tuning
+    "url.py": 3,  # ADR-025: the bare-host refusal (0.5) became a policy (0.9), one site removed
 }
 
 
@@ -639,7 +639,8 @@ class TestMeasuringComesBeforeTuning:
             for ln in _git("grep", "-c", "confidence=", "--", "packages/normalizers").splitlines()
         }
         assert counts == _NORMALIZER_CONFIDENCE_SITES
-        assert sum(counts.values()) == 63  # the report's "Verified state" (61), plus the above
+        # the report's "Verified state" (61+2), minus ADR-025's removed refusal site
+        assert sum(counts.values()) == 62
 
     def test_calibration_is_not_wired_into_dispatch(self) -> None:
         users = _git(
