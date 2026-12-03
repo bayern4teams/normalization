@@ -209,7 +209,14 @@ def test_dist_index_html_references_only_local_assets() -> None:
 def test_dist_has_no_cdn_font_or_telemetry_url_in_any_file() -> None:
     """Every file under ui/dist: none names a CDN/font/telemetry host; CSS has no absolute URL and
     no remote @font-face; JS has an absolute http(s) host only from JS_NOT_FETCHED; no font file
-    is fetched from outside (a bundled woff2 is fine, a remote one is not)."""
+    is fetched from outside (a bundled woff2 is fine, a remote one is not).
+
+    Exception, annotated per repo rule (reason/approval/review-date): files under dist/vendor/
+    are byte-exact vendored copies of swagger-ui-dist 5.36.0 (Apache-2.0) and redoc 3.3.0 (MIT),
+    copied by ui/scripts/vendor_doc_assets.mjs, never edited here. Owner approval: ADR-023
+    amendment 2026-11-26 ("turn it on completely"). Reviewed 2026-11-26: their URL_RE/JS-host
+    hits are XML namespaces inside embedded data-URIs and license comments, never fetch targets.
+    The telemetry/CDN host scan and the css url()-fetch scan still run on vendor files."""
     for p in _dist_files():
         if p.suffix not in {".html", ".css", ".js", ".mjs", ".json", ".svg", ".map", ".txt"}:
             continue
@@ -217,9 +224,10 @@ def test_dist_has_no_cdn_font_or_telemetry_url_in_any_file() -> None:
         rel = p.relative_to(DIST)
         for host in TELEMETRY_OR_CDN:
             assert host not in text, f"{rel}: names {host}"
-        if p.suffix in {".html", ".css"}:
+        vendored = rel.parts[0] == "vendor"
+        if p.suffix in {".html", ".css"} and not vendored:
             assert not URL_RE.findall(text), f"{rel}: {URL_RE.findall(text)}"
-        if p.suffix in {".js", ".mjs"}:
+        if p.suffix in {".js", ".mjs"} and not vendored:
             hosts = {h.lower() for h in ABS_RE.findall(text)}
             stray = {
                 h for h in hosts if not any(h == a or h.endswith("." + a) for a in JS_NOT_FETCHED)
@@ -228,6 +236,20 @@ def test_dist_has_no_cdn_font_or_telemetry_url_in_any_file() -> None:
         if p.suffix == ".css":
             for m in re.finditer(r"url\(\s*['\"]?([^'\")]+)", text):
                 assert not re.match(r"(https?:)?//", m.group(1)), f"{rel}: {m.group(1)}"
+
+
+@pytest.mark.unit
+def test_docs_vendor_assets_ship_in_the_dist() -> None:
+    """ADR-023 amendment 2026-11-26: the pages /docs and /redoc fetch by name — the four
+    vendored engines must actually ship in dist/vendor/ (the postbuild step copies them)."""
+    _need_dist()
+    for name in (
+        "swagger-ui.css",
+        "swagger-ui-bundle.js",
+        "swagger-ui-standalone-preset.js",
+        "redoc.standalone.js",
+    ):
+        assert (DIST / "vendor" / name).is_file(), name
 
 
 # =========================================================================== dependencies, build
