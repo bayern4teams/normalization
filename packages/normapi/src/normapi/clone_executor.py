@@ -342,17 +342,35 @@ def _suggest_field_types(
         samples = _sample_column_values(source, table, unconfigured)
         for column in unconfigured:
             sample = samples.get(column)
-            best = (
-                TypeSuggestion(
-                    semantic_type=FieldSemanticType.DATE,
-                    confidence=1.0,
-                    reason="the source column's own type is a date",
-                )
-                if column in native_dates
-                else suggest_semantic_type(
+            if column in native_dates:
+                candidates = [
+                    TypeSuggestion(
+                        semantic_type=FieldSemanticType.DATE,
+                        confidence=1.0,
+                        reason="the source column's own type is a date",
+                    )
+                ]
+            else:
+                candidates = suggest_semantic_type(
                     column, sample_values=sample, registry=registry, country=country, locale=locale
-                )[0]
-            )
+                )
+            best = candidates[0]
+            # A reviewer who thinks the top guess is wrong should see what
+            # else the evidence supported, ranked — not just "reject it and
+            # type by hand". Same engine list, next two real candidates;
+            # the FREE_TEXT/UNKNOWN fallbacks are never alternatives.
+            alternatives = [
+                {
+                    "semantic_type": alt.semantic_type.value,
+                    "confidence": alt.confidence,
+                    "validated_share": _validated_share(
+                        registry, alt.semantic_type, sample or [], country, locale
+                    ),
+                    "reason": alt.reason,
+                }
+                for alt in candidates[1:]
+                if alt.semantic_type not in _NEVER_INFERRED
+            ][:2]
             suggested.setdefault(table, {})[column] = {
                 "semantic_type": best.semantic_type.value,
                 "confidence": best.confidence,
@@ -361,6 +379,7 @@ def _suggest_field_types(
                 ),
                 "sampled": len(sample or []),
                 "reason": best.reason,
+                "alternatives": alternatives,
             }
     return suggested
 
@@ -379,6 +398,38 @@ def _validated_share(
         field_name="__suggestion__", semantic_type=semantic_type, country=country, locale=locale
     )
     return sum(1 for v in sample if normalizer.validate(v, ctx).is_valid) / len(sample)
+
+
+def _inherited_field_configs(
+    persistence: PgPersistence, identity: str, tables: list[str]
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    """D (owner 2026-12-03): the types a human already picked for THIS
+    source, so re-running a clone tomorrow does not ask for every type
+    again. Keyed on the source identity (server+database[+schema]) that
+    verdicts are keyed on (ADR-018), never the connection id — deleting and
+    re-adding a connection must not make yesterday's choices vanish.
+
+    Later jobs overwrite earlier ones, per column. Only human decisions are
+    inherited: a column that came from an earlier job's OWN inference is a
+    machine guess wearing an explicit coat, and a stale machine guess must
+    not outrank fresh evidence. Returns (configs, origins) where `origins`
+    names the job each choice came from.
+    """
+    configs: dict[str, dict[str, str]] = {}
+    origins: dict[str, dict[str, str]] = {}
+    prior = [job for job in persistence.list_clone_jobs() if job.get("source_identity") == identity]
+    prior.sort(key=lambda job: job.get("created_at") or "")  # ascending: later wins
+    for job in prior:
+        inferred_before = job.get("inferred_field_configs", {})
+        for table, columns in job.get("field_configs", {}).items():
+            if table not in tables:
+                continue
+            for column, semantic_type in columns.items():
+                if not semantic_type or column in inferred_before.get(table, {}):
+                    continue
+                configs.setdefault(table, {})[column] = semantic_type
+                origins.setdefault(table, {})[column] = job["job_id"]
+    return configs, origins
 
 
 def _applied_types(
@@ -487,6 +538,13 @@ def create_clone_job(
     destination_connection_id = request["destination_connection_id"]
     destination_database = request["destination_database"]
     explicit_configs = request["field_configs"]
+    # Keyed before anything can fail: the identity is what verdicts (D) and
+    # inherited types are keyed on — server+database, never connection id.
+    identity = source_identity(
+        source_conn, request["source_database"], request.get("source_schema")
+    )
+    inherited_configs: dict[str, dict[str, str]] = {}
+    inherited_from: dict[str, dict[str, str]] = {}
     suggested: dict[str, dict[str, dict[str, Any]]] = {}
     try:
         tables = list(source.list_tables())
@@ -501,11 +559,23 @@ def create_clone_job(
                 )
                 raise CloneJobStateError(msg)
             tables = [table for table in tables if table in chosen]
+        # D (owner 2026-12-03): yesterday's human decisions for this exact
+        # source come back automatically — "I do not want the user to pick
+        # all the types again; reuse same as before", and the reviewer can
+        # still change any of them in the plan (an explicit request value
+        # or a later PATCH overrides an inherited one).
+        inherited_configs, inherited_from = _inherited_field_configs(persistence, identity, tables)
+        # Inherited columns already have a human's answer: the detector
+        # only judges what still lacks a decision.
+        ask_detector_explicit = {
+            table: {**inherited_configs.get(table, {}), **explicit_configs.get(table, {})}
+            for table in set(inherited_configs) | set(explicit_configs)
+        }
         if registry is not None:
             suggested = _suggest_field_types(
                 source,
                 tables,
-                explicit_configs,
+                ask_detector_explicit,
                 registry,
                 # The job's own country/locale, so a column is judged by
                 # the same context that will normalize it. Without them a
@@ -530,22 +600,36 @@ def create_clone_job(
         fallback_free_text=request.get("normalize_unconfigured_text", False),
     )
 
-    # Explicit always wins, per column — inference only fills the gaps.
+    # Explicit always wins, per column — an inherited human decision beats
+    # inference, and this request's explicit values beat both.
+    inherited_applied = {
+        table: {
+            column: semantic_type
+            for column, semantic_type in columns.items()
+            if not explicit_configs.get(table, {}).get(column)
+        }
+        for table, columns in inherited_configs.items()
+    }
     field_configs = {
-        table: {**inferred_configs.get(table, {}), **explicit_configs.get(table, {})}
-        for table in set(inferred_configs) | set(explicit_configs)
+        table: {
+            **inferred_configs.get(table, {}),
+            **inherited_applied.get(table, {}),
+            **explicit_configs.get(table, {}),
+        }
+        for table in set(inferred_configs) | set(inherited_applied) | set(explicit_configs)
     }
 
     job_id = str(uuid.uuid4())
     job = {
         "job_id": job_id,
         "status": CloneJobStatus.PENDING_DB_CREATE.value,
+        # Inheritance orders "later wins" by this; older jobs without it
+        # sort first (treated as oldest).
+        "created_at": dt.datetime.now(dt.UTC).isoformat(),
         "source_connection_id": request["source_connection_id"],
         # What verdicts are keyed on (ADR-018): the server and database, so
         # re-adding the connection (a new id) keeps every decision.
-        "source_identity": source_identity(
-            source_conn, request["source_database"], request.get("source_schema")
-        ),
+        "source_identity": identity,
         "source_database": request["source_database"],
         # Saved, not just used at creation: Phase 1 and Phase 2 reopen the
         # source from the JOB, and a schema that reached only the discovery
@@ -562,6 +646,17 @@ def create_clone_job(
         "tables": tables,
         "field_configs": field_configs,
         "inferred_field_configs": inferred_configs,
+        # D: which choices came from an earlier job on this same source,
+        # and from which job — so the plan can say so, and so a later
+        # override is visibly EXPLICIT again, not mislabelled INHERITED.
+        "inherited_field_configs": {
+            table: {
+                column: {"semantic_type": semantic_type, "from_job": origins[column]}
+                for column, semantic_type in columns.items()
+            }
+            for table, columns in inherited_applied.items()
+            if (origins := inherited_from.get(table))
+        },
         "suggested_field_types": {
             table: {c: v for c, v in columns.items() if v["semantic_type"] in _REPORTED}
             for table, columns in suggested.items()
@@ -898,6 +993,7 @@ def plan_job(persistence: PgPersistence, job_id: str) -> dict[str, Any]:
     source_conn = _require_connection(persistence, job["source_connection_id"])
     source = build_source_connector(source_conn, job["source_database"], job.get("source_schema"))
     inferred = job.get("inferred_field_configs", {})
+    inherited = job.get("inherited_field_configs", {})
     suggested = job.get("suggested_field_types", {})
     tables = []
     try:
@@ -917,8 +1013,14 @@ def plan_job(persistence: PgPersistence, job_id: str) -> dict[str, Any]:
                             "semantic_type": plan["semantic_types"].get(column.name),
                             # EXPLICIT beats INFERRED beats nothing — the
                             # distinction a reviewer is actually here for.
+                            # INHERITED (D) only while the applied type is
+                            # still the inherited one: an override after it
+                            # is the reviewer's own decision again.
                             "decided_by": _decided_by(
-                                column.name, plan["semantic_types"], inferred.get(table, {})
+                                column.name,
+                                plan["semantic_types"],
+                                inferred.get(table, {}),
+                                inherited.get(table, {}),
                             ),
                             # Detection's guess and its evidence, never applied
                             # unless opted in: copy it into field_configs to use it.
@@ -947,11 +1049,19 @@ def plan_job(persistence: PgPersistence, job_id: str) -> dict[str, Any]:
 
 
 def _decided_by(
-    column: str, semantic_types: Mapping[str, str], inferred: Mapping[str, str]
+    column: str,
+    semantic_types: Mapping[str, str],
+    inferred: Mapping[str, str],
+    inherited: Mapping[str, Mapping[str, Any]],
 ) -> str | None:
     if column not in semantic_types:
         return None
-    return "INFERRED" if column in inferred else "EXPLICIT"
+    if column in inferred:
+        return "INFERRED"
+    entry = inherited.get(column)
+    if entry is not None and entry["semantic_type"] == semantic_types[column]:
+        return "INHERITED"
+    return "EXPLICIT"
 
 
 def amend_clone_job(

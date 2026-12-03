@@ -13,6 +13,7 @@ import {
   Group,
   Paper,
   Progress,
+  Select,
   Stack,
   Table,
   Text,
@@ -29,11 +30,11 @@ import {
   countSelected,
   hasAnySuggestion,
   isConfident,
+  pick,
   selectionToFieldConfigs,
-  toggle,
   type Selection,
 } from "../lib/planSuggestions";
-import type { PlanTable } from "../api/types";
+import type { FieldSemanticType, PlanTable } from "../api/types";
 
 export function PlanPage() {
   const { jobId = "" } = useParams<{ jobId: string }>();
@@ -51,7 +52,7 @@ export function PlanPage() {
   });
   const save = useMutation({
     mutationFn: (sel: Selection) =>
-      patchCloneJobPlan(jobId, { field_configs: selectionToFieldConfigs(sel, planQuery.data!) }),
+      patchCloneJobPlan(jobId, { field_configs: selectionToFieldConfigs(sel) }),
     onSuccess: () => {
       // Re-seed from the fresh plan: the columns just saved are now
       // configured (no longer selectable); the remaining confident
@@ -103,7 +104,7 @@ export function PlanPage() {
                     Accept confident suggestions
                   </Button>
                   <Text size="sm" c="dimmed">
-                    confidence ≥ 0.85 with at least some sampled values validating; weak or
+                    confident and backed by at least half of their sampled values; weak or
                     contradicted suggestions stay unticked for you to judge.
                   </Text>
                 </Group>
@@ -138,7 +139,7 @@ export function PlanPage() {
                 table={t}
                 amendable={plan.amendable}
                 selection={selection[t.table] ?? {}}
-                onToggle={(column, on) => setSelection((s) => toggle(s, t.table, column, on))}
+                onPick={(column, type) => setSelection((s) => pick(s, t.table, column, type))}
               />
             ))}
             {plan.amendable && hasAnySuggestion(plan) && (
@@ -159,12 +160,12 @@ function SuggestionTable({
   table,
   amendable,
   selection,
-  onToggle,
+  onPick,
 }: {
   table: PlanTable;
   amendable: boolean;
-  selection: Record<string, boolean>;
-  onToggle: (column: string, on: boolean) => void;
+  selection: Record<string, FieldSemanticType>;
+  onPick: (column: string, type: FieldSemanticType | null) => void;
 }) {
   const suggested = table.columns.filter((c) => c.suggestion);
   const applied = table.columns.filter((c) => c.semantic_type && !c.suggestion);
@@ -202,23 +203,54 @@ function SuggestionTable({
                       <Table.Td>
                         <Checkbox
                           aria-label={`Accept ${s.semantic_type} for ${table.table}.${c.column}`}
-                          checked={selection[c.column] === true}
+                          checked={selection[c.column] === s.semantic_type}
                           disabled={c.semantic_type !== null}
-                          onChange={(e) => onToggle(c.column, e.currentTarget.checked)}
+                          onChange={(e) =>
+                            onPick(c.column, e.currentTarget.checked ? s.semantic_type : null)
+                          }
                         />
                       </Table.Td>
                     )}
                     <Table.Td ff="monospace">{c.column}</Table.Td>
                     <Table.Td>{c.source_type}</Table.Td>
                     <Table.Td>
-                      <Group gap="xs">
-                        <Badge variant="light">{s.semantic_type}</Badge>
-                        {c.semantic_type && (
-                          <Text size="xs" c="dimmed" data-testid="already-applied">
-                            applied ({c.decided_by?.toLowerCase()})
-                          </Text>
-                        )}
-                      </Group>
+                      <Stack gap={4}>
+                        <Group gap="xs">
+                          <Badge variant="light">{s.semantic_type}</Badge>
+                          {c.semantic_type && (
+                            <Text size="xs" c="dimmed" data-testid="already-applied">
+                              applied ({c.decided_by?.toLowerCase()})
+                            </Text>
+                          )}
+                        </Group>
+                        {/* A reviewer who doubts the top guess should see what
+                            else the evidence supported, ranked — pick it here
+                            instead of rejecting and retyping by hand (A). */}
+                        {amendable &&
+                          c.semantic_type === null &&
+                          (s.alternatives?.length ?? 0) > 0 && (
+                            <Select
+                              size="xs"
+                              w={190}
+                              placeholder="or an alternative…"
+                              aria-label={`Choose another type for ${table.table}.${c.column}`}
+                              data={[
+                                { value: s.semantic_type, label: `${s.semantic_type} — top guess` },
+                                ...s.alternatives!.map((a) => ({
+                                  value: a.semantic_type,
+                                  label: `${a.semantic_type} — ${a.confidence.toFixed(2)}`,
+                                })),
+                              ]}
+                              value={
+                                selection[c.column] && selection[c.column] !== s.semantic_type
+                                  ? selection[c.column]
+                                  : null
+                              }
+                              onChange={(v) => onPick(c.column, (v as FieldSemanticType) ?? null)}
+                              data-testid={`alt-${table.table}-${c.column}`}
+                            />
+                          )}
+                      </Stack>
                     </Table.Td>
                     <Table.Td>
                       {share === null ? (
@@ -257,7 +289,8 @@ function SuggestionTable({
         </Table.ScrollContainer>
         {applied.length > 0 && (
           <Text size="xs" c="dimmed">
-            Applied with no suggestion (typed at job creation):{" "}
+            Already typed, no decision needed here (chosen at job creation or inherited from an
+            earlier run on this source):{" "}
             {applied.map((c) => `${c.column} → ${c.semantic_type}`).join(", ")}
           </Text>
         )}
