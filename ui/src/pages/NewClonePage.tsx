@@ -106,6 +106,7 @@ export function NewClonePage() {
   const [chosenSchema, setChosenSchema] = useState("");
   const [destConnectionId, setDestConnectionId] = useState("");
   const [destDatabase, setDestDatabase] = useState("");
+  const [createDestDatabase, setCreateDestDatabase] = useState(false);
   const [fieldConfigs, setFieldConfigs] = useState<FieldConfigs>({});
   const [openTables, setOpenTables] = useState<string[]>([]);
   const [skippedTables, setSkippedTables] = useState<string[]>([]);
@@ -137,6 +138,7 @@ export function NewClonePage() {
         ...(sourceSchema && { source_schema: sourceSchema }),
         destination_connection_id: destConnectionId,
         destination_database: destDatabase,
+        ...(createDestDatabase && { create_destination_database: true }),
         ...(skippedTables.length > 0 && { tables: chosenTables }),
         field_configs: chosenConfigs,
       }),
@@ -223,9 +225,15 @@ export function NewClonePage() {
           />
           <TextInput
             label="Destination database"
-            description="A new name. You create it by hand after you start; the origin is never changed."
+            description="A new name. The app never changes the origin."
             value={destDatabase}
             onChange={(e) => setDestDatabase(e.currentTarget.value)}
+          />
+          <Checkbox
+            label="Create the new database for me"
+            description="Off: you run the CREATE DATABASE command the job returns. On: the job creates it at Verify — the destination account needs CREATEDB rights."
+            checked={createDestDatabase}
+            onChange={(e) => setCreateDestDatabase(e.currentTarget.checked)}
           />
           <Group>
             <Button disabled={!step1Done} onClick={() => setStep(1)}>

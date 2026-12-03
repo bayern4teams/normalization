@@ -106,6 +106,11 @@ class ClickHouseDestination:
         )
         return len(result.result_rows) > 0
 
+    def create_database(self, database: str) -> None:
+        """Decision #6 amendment 2026-11-26: only reached for jobs created
+        with `create_destination_database: true` (off by default)."""
+        self._client_for("default").command(f"CREATE DATABASE {quote_identifier(database)}")
+
     def table_columns(self, database: str, table: str) -> dict[str, str] | None:
         """The destination table's columns as name -> ClickHouse type
         string (Nullable wrappers included, exactly as DDL writes them),

@@ -66,6 +66,45 @@ test("new clone: Next stays disabled until origin, destination and a destination
   await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
 });
 
+test("new clone: 'Create the new database for me' sends the opt-in, and only when ticked", async ({ page }) => {
+  const seen = await stubApi(page, {
+    "GET /connections": () => ({ body: CONNECTIONS }),
+    "POST /connections/src/databases": () => ({ body: ["orders"] }),
+    "GET /connections/src/databases/orders/schemas": () => ({ body: [] }),
+    "GET /connections/src/databases/orders/tables": () => ({ body: ["customers"] }),
+    "POST /clone-jobs": () => ({ status: 201, body: { job_id: "job-1", status: "PENDING_DB_CREATE", create_database_sql: "" } }),
+  });
+  await page.goto("/#/new-clone");
+  await page.getByLabel("Origin connection (read only)").selectOption({ label: "postgres db.internal:5432 (reader)" });
+  await page.getByLabel("Origin database").selectOption("orders");
+  await page.getByLabel("Destination connection (can write)").selectOption({ label: "postgres db.internal:5432 (writer)" });
+  await page.getByLabel("Destination database").fill("orders_clone");
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page).toHaveURL(/#\/jobs\/job-1$/);
+  const post = seen.find((r) => r.method() === "POST" && r.url().endsWith("/clone-jobs"));
+  expect(post?.postDataJSON()).not.toHaveProperty("create_destination_database");
+
+  await page.goto("/#/new-clone");
+  await page.getByLabel("Origin connection (read only)").selectOption({ label: "postgres db.internal:5432 (reader)" });
+  await page.getByLabel("Origin database").selectOption("orders");
+  await page.getByLabel("Destination connection (can write)").selectOption({ label: "postgres db.internal:5432 (writer)" });
+  await page.getByLabel("Destination database").fill("orders_clone2");
+  await page.getByLabel("Create the new database for me").check();
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByRole("button", { name: "Next" }).click();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect.poll(() =>
+    seen.some(
+      (r) =>
+        r.method() === "POST" &&
+        r.url().endsWith("/clone-jobs") &&
+        r.postDataJSON().create_destination_database === true,
+    ),
+  ).toBe(true);
+});
+
 test("new clone: a table left unticked is not cloned, and Next needs at least one table", async ({ page }) => {
   const seen = await stubApi(page, {
     "GET /connections": () => ({ body: CONNECTIONS }),

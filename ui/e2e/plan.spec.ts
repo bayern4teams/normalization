@@ -1,7 +1,8 @@
 // The plan review screen, against the stubbed API: suggestions render as a
-// per-table table with confidence and validated share; "Accept confident"
-// ticks only suggestions that pass the confidence/validation bar; Save
-// PATCHes exactly the selected columns; a locked plan is read-only.
+// per-table table with confidence and validated share; confident suggestions
+// are ticked BY DEFAULT (owner 2026-11-26: the suggestion is the default
+// choice — the reviewer unticks what is wrong); "Accept confident" restores
+// them; Save PATCHes exactly the selected columns; a locked plan is read-only.
 import { expect, test, type Page } from "@playwright/test";
 import type { Answer, Handlers } from "./stub-api";
 
@@ -96,10 +97,19 @@ test("suggestions show with confidence, validated share and reason; unsuggested 
   await expect(page.getByText("field name matches a company-name pattern")).toBeVisible();
   // `description` has no suggestion and must not appear as a row here.
   await expect(page.getByRole("checkbox", { name: /company\.description/ })).toHaveCount(0);
+  // The default (owner 2026-11-26): the confident suggestion is already
+  // ticked on arrival; the contradicted 0.8 one is not.
+  await expect(page.getByRole("checkbox", { name: "Accept COMPANY_NAME for company.company_name" })).toBeChecked();
+  await expect(
+    page.getByRole("checkbox", { name: "Accept PERSON_NAME for company.taxonomy_like" }),
+  ).not.toBeChecked();
+  await expect(page.getByTestId("selected-count")).toHaveText("1 selected");
 });
 
-test("accept confident ticks the 0.9 suggestion and leaves the contradicted 0.8 one", async ({ page }) => {
+test("the default can be unticked, and Accept confident restores the confident ones", async ({ page }) => {
   await openPlan(page, { body: {} });
+  await page.getByRole("checkbox", { name: "Accept COMPANY_NAME for company.company_name" }).uncheck();
+  await expect(page.getByTestId("selected-count")).toHaveText("0 selected");
   await page.getByTestId("accept-confident").click();
   await expect(page.getByRole("checkbox", { name: "Accept COMPANY_NAME for company.company_name" })).toBeChecked();
   await expect(
@@ -111,11 +121,13 @@ test("accept confident ticks the 0.9 suggestion and leaves the contradicted 0.8 
 test("Save sends PATCH with exactly the selected table/columns", async ({ page }) => {
   const sent: Record<string, unknown> = {};
   await openPlan(page, { body: sent });
-  await page.getByRole("checkbox", { name: "Accept COMPANY_NAME for company.company_name" }).check();
+  // company_name is ticked by default; taxonomy_like is ticked explicitly to
+  // prove a hand-chosen weak suggestion rides along too.
+  await page.getByRole("checkbox", { name: "Accept PERSON_NAME for company.taxonomy_like" }).check();
   await page.getByTestId("save-plan").click();
   await expect(page.getByTestId("plan-saved")).toBeVisible();
   await expect.poll(() => JSON.stringify(sent)).toBe(
-    JSON.stringify({ field_configs: { company: { company_name: "COMPANY_NAME" } } }),
+    JSON.stringify({ field_configs: { company: { company_name: "COMPANY_NAME", taxonomy_like: "PERSON_NAME" } } }),
   );
 });
 

@@ -19,7 +19,7 @@ import {
   Title,
 } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { apiMessage } from "../api/review";
 import { getCloneJobPlan, patchCloneJobPlan } from "../api/client";
@@ -39,6 +39,11 @@ export function PlanPage() {
   const { jobId = "" } = useParams<{ jobId: string }>();
   const queryClient = useQueryClient();
   const [selection, setSelection] = useState<Selection>({});
+  // Owner decision 2026-11-26: a suggestion is the DEFAULT choice, not an
+  // opt-in — the confident ones arrive ticked and Save applies them; a
+  // reviewer's job is to UNtick the wrong ones, not to find the right ones.
+  // Weak or contradicted ones stay unticked (isConfident's rule).
+  const [seeded, setSeeded] = useState(false);
   const planQuery = useQuery({
     queryKey: ["plan", jobId],
     queryFn: () => getCloneJobPlan(jobId),
@@ -48,12 +53,21 @@ export function PlanPage() {
     mutationFn: (sel: Selection) =>
       patchCloneJobPlan(jobId, { field_configs: selectionToFieldConfigs(sel, planQuery.data!) }),
     onSuccess: () => {
-      setSelection({});
+      // Re-seed from the fresh plan: the columns just saved are now
+      // configured (no longer selectable); the remaining confident
+      // suggestions come back ticked.
+      setSeeded(false);
       queryClient.invalidateQueries({ queryKey: ["plan", jobId] });
       queryClient.invalidateQueries({ queryKey: ["job", jobId] });
     },
   });
   const plan = planQuery.data;
+  useEffect(() => {
+    if (plan && plan.amendable && !seeded) {
+      setSelection(acceptConfident(plan));
+      setSeeded(true);
+    }
+  }, [plan, seeded]);
   const tablesWithSuggestions = plan ? plan.tables.filter((t) => t.columns.some((c) => c.suggestion)) : [];
 
   return (
@@ -129,8 +143,9 @@ export function PlanPage() {
             ))}
             {plan.amendable && hasAnySuggestion(plan) && (
               <Text size="sm" c="dimmed">
-                A column you do not select keeps exactly what it has now (usually &quot;copy
-                unchanged&quot;).
+                Confident suggestions arrive ticked — that is the default. Untick what is wrong,
+                then Save. A column you leave unticked keeps exactly what it has now (usually
+                &quot;copy unchanged&quot;).
               </Text>
             )}
           </Stack>

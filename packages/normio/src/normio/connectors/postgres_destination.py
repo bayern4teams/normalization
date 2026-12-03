@@ -165,6 +165,14 @@ class PostgresDestination:
             ).first()
         return row is not None
 
+    def create_database(self, database: str) -> None:
+        """Decision #6 amendment 2026-11-26: only reached for jobs created
+        with `create_destination_database: true` (off by default). Runs in
+        AUTOCOMMIT: Postgres refuses CREATE DATABASE inside a transaction."""
+        engine = self._admin_engine.execution_options(isolation_level="AUTOCOMMIT")
+        with engine.connect() as conn:
+            conn.execute(sa.text(f"CREATE DATABASE {quote_identifier(database)}"))
+
     def table_columns(self, database: str, table: str) -> dict[str, str] | None:
         """The destination table's columns as name -> `data_type`, or None
         when the table does not exist. `data_type` is the normalised name

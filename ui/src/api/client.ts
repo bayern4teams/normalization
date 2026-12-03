@@ -126,6 +126,7 @@ export function createCloneJob(body: {
   source_schema?: string;
   destination_connection_id: string;
   destination_database: string;
+  create_destination_database?: boolean;
   tables?: string[];
   field_configs: Record<string, Record<string, FieldSemanticType | null>>;
 }): Promise<CloneJobCreateResponse> {

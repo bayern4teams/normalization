@@ -154,12 +154,12 @@ unitless count keeps everything dimensionless. **`NUMERIC` vs `MONEY`** — NUME
 `$1,234.56` to `1234.56` and sets the `$` aside; you cannot sum a column whose currency was
 discarded, so money that arrives with its symbol belongs in MONEY, not NUMERIC.
 
-### 3.3 Create the destination database (by hand)
+### 3.3 Create the destination database (by hand, or let the job do it)
 
-The app never creates a database itself. On the job page the state reads **pending db create**.
-Create the empty destination database yourself, with an account that may create databases (ask
-the database owner if yours may not). The command is the same on both engines; use the exact
-name you typed in step 1:
+By default the app never creates a database itself. On the job page the state reads **pending db
+create**. Create the empty destination database yourself, with an account that may create
+databases (ask the database owner if yours may not). The command is the same on both engines; use
+the exact name you typed in step 1:
 
 ```sql
 CREATE DATABASE "<destination database>";
@@ -180,13 +180,20 @@ clickhouse-client --host <host> --user <user> --password --query 'CREATE DATABAS
 The UI does not show this command; the API returns it as `create_database_sql` when it creates
 the job ([section 4.3](#43-copy-a-database-with-the-api)).
 
+You do not have to do it yourself: tick **“Create the new database for me”** on the New
+clone screen (or send `create_destination_database: true` to the API) and the job runs that
+command itself at Verify. The destination connection's account then needs create-database
+rights; if it lacks them the job fails with a plain error naming the database — it never
+creates anything silently, and jobs without the tick behave exactly as before.
+
 ### 3.4 Verify and start
 
 Before verifying, open the job's **Plan** page to review what the detector suggests. Each table
 shows one row per suggested column: the suggested type, the share of sampled values that actually
-validate, the confidence, and the rule that fired. Tick the columns to accept (or **Accept
-confident suggestions** to take every suggestion with confidence ≥ 0.85 that is not contradicted by
-its sample), then **Save to plan**. What you save becomes part of the destination columns — and can
+validate, the confidence, and the rule that fired. Confident suggestions (confidence ≥ 0.85, not
+contradicted by their sample) **arrive ticked — they are the default**; your job is to untick the
+ones that are wrong and tick any weak one you trust, then **Save to plan**. What you save becomes
+part of the destination columns — and can
 add companion columns (for example a normalized country code beside a country column). The plan
 locks when you verify: after **Verify database** the page is read-only and shows what was applied.
 
