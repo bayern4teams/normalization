@@ -48,6 +48,55 @@ const PLAN_PENDING = {
           companion_column: null,
         },
         {
+          // C (default-tick bar): confidence clears 0.85 but only 30% of the
+          // sampled values validate — under the >= 0.5 rule it must NOT be
+          // pre-ticked, even though some values do validate.
+          column: "phone_like",
+          source_type: "text",
+          semantic_type: null,
+          decided_by: null,
+          suggestion: {
+            semantic_type: "PHONE",
+            confidence: 0.87,
+            validated_share: 0.3,
+            sampled: 10,
+            reason: "values partially match a phone number",
+          },
+          destination_type: null,
+          companion_column: null,
+        },
+        {
+          // A (ranked alternatives): the reviewer can pick PHONE here
+          // instead of the weak top guess, without retyping anything.
+          column: "order_ref",
+          source_type: "text",
+          semantic_type: null,
+          decided_by: null,
+          suggestion: {
+            semantic_type: "IDENTIFIER",
+            confidence: 0.7,
+            validated_share: 0.9,
+            sampled: 50,
+            reason: "values look like identifiers",
+            alternatives: [
+              {
+                semantic_type: "PHONE",
+                confidence: 0.6,
+                validated_share: 0.1,
+                reason: "values partially match a phone number",
+              },
+              {
+                semantic_type: "TAX_ID",
+                confidence: 0.55,
+                validated_share: 0.0,
+                reason: "field name matches a vat pattern",
+              },
+            ],
+          },
+          destination_type: null,
+          companion_column: null,
+        },
+        {
           column: "description",
           source_type: "text",
           semantic_type: null,
@@ -136,4 +185,31 @@ test("a save the API refuses (plan locked meanwhile) shows its message", async (
   await page.getByRole("checkbox", { name: "Accept COMPANY_NAME for company.company_name" }).check();
   await page.getByTestId("save-plan").click();
   await expect(page.getByText("plan can only be amended while PENDING_DB_CREATE")).toBeVisible();
+});
+
+test("C: confidence over the bar but under half the values validating stays unticked", async ({ page }) => {
+  await openPlan(page, { body: {} });
+  // phone_like: confidence 0.87 (over 0.85) with validated_share 0.30 — the
+  // DEFAULT-tick bar (owner 2026-12-03) requires the values to back it.
+  await expect(page.getByRole("checkbox", { name: "Accept PHONE for company.phone_like" })).not.toBeChecked();
+  // Still selectable by hand.
+  await page.getByRole("checkbox", { name: "Accept PHONE for company.phone_like" }).check();
+  await expect(page.getByRole("checkbox", { name: "Accept PHONE for company.phone_like" })).toBeChecked();
+});
+
+test("A: a ranked alternative can be picked instead of the top guess and is what Save sends", async ({ page }) => {
+  const sent: Record<string, unknown> = {};
+  await openPlan(page, { body: sent });
+  const alt = page.getByTestId("alt-company-order_ref");
+  await expect(alt).toBeVisible();
+  await alt.click();
+  await page.getByRole("option", { name: "PHONE — 0.60" }).click();
+  // The alternative is the selection: top-guess checkbox stays unticked.
+  await expect(page.getByRole("checkbox", { name: "Accept IDENTIFIER for company.order_ref" })).not.toBeChecked();
+  await expect(page.getByTestId("selected-count")).toHaveText("2 selected"); // + company_name default
+  await page.getByTestId("save-plan").click();
+  await expect(page.getByTestId("plan-saved")).toBeVisible();
+  await expect.poll(() => JSON.stringify(sent)).toBe(
+    JSON.stringify({ field_configs: { company: { company_name: "COMPANY_NAME", order_ref: "PHONE" } } }),
+  );
 });

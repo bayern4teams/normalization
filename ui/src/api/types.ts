@@ -84,12 +84,20 @@ export interface CloneJob {
 
 // --- The plan a job holds before Phase 1 (GET/PATCH /clone-jobs/{id}/plan) ---
 
+export interface PlanAlternative {
+  semantic_type: FieldSemanticType;
+  confidence: number;
+  validated_share: number | null;
+  reason: string;
+}
+
 export interface PlanSuggestion {
   semantic_type: FieldSemanticType;
   confidence: number;
   validated_share: number | null;
   sampled: number;
   reason: string;
+  alternatives?: PlanAlternative[];
 }
 
 export interface PlanColumn {

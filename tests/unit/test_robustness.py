@@ -21,6 +21,7 @@ import pytest
 import sqlalchemy as sa
 from cryptography.fernet import Fernet
 from normalizers.phone import PhoneNormalizer
+from normanalysis.type_detection import TypeSuggestion
 from normapi.app import build_dispatcher, build_normalizer_registry
 from normapi.clone_executor import _normalize_table
 from normapi.pg_persistence import PgPersistence
@@ -241,6 +242,12 @@ class _DetectSource:
 
 _SUGGESTED: dict[str, Any] = {}
 
+# The real function object, grabbed before the class fixture swaps in its
+# memoized copy — tests that need FRESH detection (not the shared memo) use
+# this, because the fixture's lambda answers from `_SUGGESTED` once any
+# earlier test in the class has filled it.
+_REAL_SUGGEST_FIELD_TYPES = clone_executor._suggest_field_types
+
 
 @functools.cache
 def _registry() -> Any:
@@ -301,6 +308,42 @@ class TestAutodetectIsOffByDefault:
     def test_opting_in_per_job_applies_the_suggestions(self, store: PgPersistence) -> None:
         job = self._create(store, autodetect_field_types=True)
         assert job["field_configs"] == job["inferred_field_configs"]
+
+    def test_suggestions_carry_ranked_alternatives_for_the_reviewer(
+        self, store: PgPersistence, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A (owner 2026-12-03): the plan carries not just the top guess but
+        # the next real candidates, so a reviewer can pick one instead of
+        # rejecting and retyping. FREE_TEXT/UNKNOWN are never alternatives.
+
+        def _ranked(column: str, **_kw: object) -> list[TypeSuggestion]:
+            return [
+                TypeSuggestion(
+                    semantic_type=FieldSemanticType.PHONE, confidence=0.91, reason="confirmed"
+                ),
+                TypeSuggestion(
+                    semantic_type=FieldSemanticType.IDENTIFIER, confidence=0.6, reason="identifiers"
+                ),
+                TypeSuggestion(
+                    semantic_type=FieldSemanticType.TAX_ID, confidence=0.4, reason="vat name"
+                ),
+                TypeSuggestion(
+                    semantic_type=FieldSemanticType.FREE_TEXT, confidence=0.2, reason="no evidence"
+                ),
+            ]
+
+        monkeypatch.setattr(clone_executor, "_suggest_field_types", _REAL_SUGGEST_FIELD_TYPES)
+        monkeypatch.setattr(clone_executor, "suggest_semantic_type", _ranked)
+        job = self._create(store)
+        for column, s in job["suggested_field_types"]["t"].items():
+            assert s["semantic_type"] == "PHONE"
+            assert [a["semantic_type"] for a in s["alternatives"]] == ["IDENTIFIER", "TAX_ID"], (
+                column
+            )
+            assert all(
+                set(a) >= {"semantic_type", "confidence", "validated_share", "reason"}
+                for a in s["alternatives"]
+            )
 
     def test_the_plan_shows_the_suggestion_next_to_each_column(
         self, store: PgPersistence, monkeypatch: pytest.MonkeyPatch

@@ -31,6 +31,11 @@ class _Store:
     def create_clone_job(self, _job_id: str, job: dict[str, Any]) -> None:
         self.job = job
 
+    def list_clone_jobs(self) -> list[dict[str, Any]]:
+        # Contract parity with PgPersistence: inheritance reads prior jobs.
+        # This fake keeps at most one, never persisted across _create calls.
+        return [{"job_id": "prior", **self.job}] if self.job is not None else []
+
 
 def _create(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> _Store:
     monkeypatch.setattr(
